@@ -236,7 +236,7 @@ def run_forever() -> None:
     while not _stop.is_set():
         try:
             _touch_liveness()
-            taskqueue.consume(on_task, _stop.is_set)
+            taskqueue.consume(on_task, _stop.is_set, on_idle=_touch_liveness)
         except Exception:
             if _stop.is_set():
                 break

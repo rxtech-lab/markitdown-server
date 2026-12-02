@@ -205,13 +205,19 @@ def publish_failed(task: ChunkTask, error: str) -> None:
              [json.dumps({**asdict(task), "error": error[:2000]}).encode()])
 
 
-def consume(handler: Callable[[ChunkTask], None], should_stop: Callable[[], bool]) -> None:
+def consume(
+    handler: Callable[[ChunkTask], None],
+    should_stop: Callable[[], bool],
+    *,
+    on_idle: Optional[Callable[[], None]] = None,
+) -> None:
     """
     Consume chunk tasks until ``should_stop()`` returns True.
 
     Uses ``consume`` with an inactivity timeout rather than ``start_consuming``
     so the loop regains control periodically — otherwise a SIGTERM could not be
-    honoured until the next message arrived.
+    honoured until the next message arrived. ``on_idle`` runs on the consumer
+    thread when the timeout expires with no message.
 
     Messages are acked only after the handler returns. A worker that dies
     mid-chunk therefore has its message redelivered to another worker, which is
@@ -227,6 +233,8 @@ def consume(handler: Callable[[ChunkTask], None], should_stop: Callable[[], bool
         if should_stop():
             break
         if method is None:      # inactivity timeout, no message
+            if on_idle is not None:
+                on_idle()
             continue
 
         try:

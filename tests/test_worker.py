@@ -5,6 +5,9 @@ Conversion is stubbed (markitdown is slow and covered by test_chunker); what is
 under test is the orchestration around it — retries, at-least-once duplicate
 delivery, and who assembles the finished document.
 """
+from threading import Event
+from unittest.mock import Mock
+
 import pytest
 
 import config
@@ -13,6 +16,32 @@ import storage
 import taskqueue
 import worker
 from taskqueue import ChunkTask
+
+
+def test_idle_consumer_refreshes_the_worker_heartbeat(monkeypatch):
+    stop = Event()
+    touch_liveness = Mock()
+    heartbeat_counts = []
+    ch = Mock()
+
+    def idle_ticks(*args, **kwargs):
+        for _ in range(2):
+            yield None, None, None
+            heartbeat_counts.append(touch_liveness.call_count)
+        stop.set()
+        yield None, None, None
+
+    ch.consume.side_effect = idle_ticks
+    monkeypatch.setattr(worker, "_stop", stop)
+    monkeypatch.setattr(worker, "_touch_liveness", touch_liveness)
+    monkeypatch.setattr(taskqueue, "channel", lambda: ch)
+
+    worker.run_forever()
+
+    assert heartbeat_counts == [2, 3]
+    assert touch_liveness.call_count == 3
+    ch.basic_ack.assert_not_called()
+    ch.cancel.assert_called_once_with()
 
 
 @pytest.fixture
