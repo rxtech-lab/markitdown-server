@@ -48,7 +48,7 @@ jobs:
 
       - name: Set build time
         id: build_time
-        run: echo "BUILD_TIME=$(date -u '+%Y-%m-%d_%H:%M:%S')" >> $GITHUB_OUTPUT
+        run: echo "BUILD_TIME=$(date -u '+%Y-%m-%d_%H:%M:%S')" >> "$GITHUB_OUTPUT"
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v7
@@ -64,53 +64,3 @@ jobs:
             BUILD_TIME=${{ steps.build_time.outputs.BUILD_TIME }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
-  k8s-deploy:
-    name: Deploy to Kubernetes
-    needs: docker-release
-    runs-on: ubuntu-latest
-    if: github.event_name == 'release'
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Set up kubectl
-        uses: azure/setup-kubectl@v5
-        with:
-          version: "latest"
-
-      - name: Configure kubectl
-        run: |
-          mkdir -p ~/.kube
-          echo "${{ secrets.K8S_CONFIG_FILE_B64 }}" | base64 -d > ~/.kube/config
-          chmod 600 ~/.kube/config
-
-      - name: Verify kubectl connection
-        run: kubectl cluster-info
-
-      - name: Update deployment image
-        run: |
-          # Extract version from release tag
-          VERSION="${{ github.ref_name }}"
-
-          # Update kustomization with new image tag
-          cd k8s
-          kubectl kustomize . | kubectl apply -f -
-
-          # Update the deployment with the specific release tag
-          # One image, two deployments: the producer (API) and the consumer
-          # (worker) must move together or a new worker could read job rows
-          # written by an old producer.
-          kubectl set image deployment/markitdown-api markitdown-api=ghcr.io/${{ github.repository_owner }}/markitdown-server:${VERSION} -n markitdown-server
-          kubectl set image deployment/markitdown-worker markitdown-worker=ghcr.io/${{ github.repository_owner }}/markitdown-server:${VERSION} -n markitdown-server
-
-          # Wait for rollout to complete
-          kubectl rollout status deployment/markitdown-api -n markitdown-server --timeout=300s
-          kubectl rollout status deployment/markitdown-worker -n markitdown-server --timeout=300s
-
-      - name: Verify deployment
-        run: |
-          kubectl get pods -n markitdown-server
-          kubectl get service -n markitdown-server markitdown-server
