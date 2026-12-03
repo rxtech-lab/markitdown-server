@@ -48,7 +48,7 @@ jobs:
 
       - name: Set build time
         id: build_time
-        run: echo "BUILD_TIME=$(date -u '+%Y-%m-%d_%H:%M:%S')" >> $GITHUB_OUTPUT
+        run: echo "BUILD_TIME=$(date -u '+%Y-%m-%d_%H:%M:%S')" >> "$GITHUB_OUTPUT"
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v7
@@ -81,36 +81,47 @@ jobs:
         with:
           version: "latest"
 
-      - name: Configure kubectl
+      - name: Configure kubeconfig
+        id: kubeconfig
+        shell: bash
+        env:
+          KUBE_CONFIG_B64: ${{ secrets.K8S_CONFIG_FILE_B64 }}
         run: |
-          mkdir -p ~/.kube
-          echo "${{ secrets.K8S_CONFIG_FILE_B64 }}" | base64 -d > ~/.kube/config
-          chmod 600 ~/.kube/config
+          umask 077
+          config="$RUNNER_TEMP/deploy-kubeconfig"
+          printf '%s' "$KUBE_CONFIG_B64" | base64 --decode > "$config"
+          context=$(kubectl --kubeconfig "$config" config current-context)
+          echo "KUBECONFIG=$config" >> "$GITHUB_ENV"
+          if [[ "$context" == "flowcy-cluster" ]]; then
+            echo "flowcy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "flowcy=false" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Verify kubectl connection
+      - name: Verify legacy cluster connection
+        if: steps.kubeconfig.outputs.flowcy == 'false'
         run: kubectl cluster-info
 
-      - name: Update deployment image
+      - name: Apply legacy Kubernetes manifests
+        if: steps.kubeconfig.outputs.flowcy == 'false'
+        run: kubectl kustomize k8s | kubectl apply -f -
+
+      - name: Update API and worker images
+        env:
+          IMAGE_TAG: ${{ github.ref_name }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
         run: |
-          # Extract version from release tag
-          VERSION="${{ github.ref_name }}"
+          image="ghcr.io/$REPOSITORY_OWNER/markitdown-server:$IMAGE_TAG"
+          kubectl --namespace markitdown-server set image deployment/markitdown-api "markitdown-api=$image"
+          kubectl --namespace markitdown-server set image deployment/markitdown-worker "markitdown-worker=$image"
 
-          # Update kustomization with new image tag
-          cd k8s
-          kubectl kustomize . | kubectl apply -f -
+      - name: Verify rollouts
+        run: |
+          kubectl --namespace markitdown-server rollout status deployment/markitdown-api --timeout=300s
+          kubectl --namespace markitdown-server rollout status deployment/markitdown-worker --timeout=300s
 
-          # Update the deployment with the specific release tag
-          # One image, two deployments: the producer (API) and the consumer
-          # (worker) must move together or a new worker could read job rows
-          # written by an old producer.
-          kubectl set image deployment/markitdown-api markitdown-api=ghcr.io/${{ github.repository_owner }}/markitdown-server:${VERSION} -n markitdown-server
-          kubectl set image deployment/markitdown-worker markitdown-worker=ghcr.io/${{ github.repository_owner }}/markitdown-server:${VERSION} -n markitdown-server
-
-          # Wait for rollout to complete
-          kubectl rollout status deployment/markitdown-api -n markitdown-server --timeout=300s
-          kubectl rollout status deployment/markitdown-worker -n markitdown-server --timeout=300s
-
-      - name: Verify deployment
+      - name: Verify legacy deployment
+        if: steps.kubeconfig.outputs.flowcy == 'false'
         run: |
           kubectl get pods -n markitdown-server
           kubectl get service -n markitdown-server markitdown-server
